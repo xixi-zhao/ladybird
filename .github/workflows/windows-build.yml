@@ -75,7 +75,12 @@ jobs:
           NAME="wasm-tools-${VERSION}-x86_64-windows"
           curl --fail --location --retry 3 --output "${NAME}.zip" \
             "https://github.com/bytecodealliance/wasm-tools/releases/download/v${VERSION}/${NAME}.zip"
-          unzip -q "${NAME}.zip"
+          WT_ZIP="${NAME}.zip" python - <<'PY'
+          import os
+          import zipfile
+
+          zipfile.ZipFile(os.environ["WT_ZIP"]).extractall()
+          PY
           rm "${NAME}.zip"
           mv "${NAME}" wasm-tools
           echo "${GITHUB_WORKSPACE}/wasm-tools" >> "$GITHUB_PATH"
