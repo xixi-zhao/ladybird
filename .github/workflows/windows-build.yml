@@ -33,6 +33,10 @@ jobs:
         with:
           arch: x64
 
+      - name: Check disk space
+        shell: bash
+        run: df -h /c /d 2>/dev/null || df -h
+
       - name: Install build dependencies
         shell: bash
         run: |
