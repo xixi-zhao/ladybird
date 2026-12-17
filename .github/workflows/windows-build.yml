@@ -1,0 +1,155 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - windows-build
+    paths:
+      - .github/workflows/windows-build.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows x64, Release, ClangCL
+    runs-on: windows-latest
+    timeout-minutes: 355
+    env:
+      LADYBIRD_VERSION: "0.0.0-windows"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          choco install -y --no-progress sccache pkgconfiglite
+          if [ -d "/c/Program Files/LLVM/bin" ]; then
+            export PATH="/c/Program Files/LLVM/bin:${PATH}"
+            echo "C:/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          if ! command -v clang-cl >/dev/null 2>&1; then
+            choco install -y --no-progress llvm --version=20.1.8
+            export PATH="/c/Program Files/LLVM/bin:${PATH}"
+            echo "C:/Program Files/LLVM/bin" >> "$GITHUB_PATH"
+          fi
+          clang-cl --version
+          pkg-config --version
+          python --version
+
+      - name: Set up Python environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python_bin=$(python Meta/Utils/python_environment.py --print-bin | tr -d '\r')
+          echo "${python_bin}" >> "$GITHUB_PATH"
+          echo "pythonLocation=$(dirname "${python_bin}")" >> "$GITHUB_ENV"
+
+      - name: Warm up Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          cargo --version
+          rustc --version
+
+      - name: Install wasm-tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=1.243.0
+          NAME="wasm-tools-${VERSION}-x86_64-windows"
+          curl --fail --location --retry 3 --output "${NAME}.zip" \
+            "https://github.com/bytecodealliance/wasm-tools/releases/download/v${VERSION}/${NAME}.zip"
+          unzip -q "${NAME}.zip"
+          rm "${NAME}.zip"
+          mv "${NAME}" wasm-tools
+          echo "${GITHUB_WORKSPACE}/wasm-tools" >> "$GITHUB_PATH"
+          "${GITHUB_WORKSPACE}/wasm-tools/wasm-tools.exe" --version
+
+      - name: Bootstrap vcpkg
+        shell: bash
+        run: python Meta/ladybird.py vcpkg --preset Release
+
+      - name: Configure
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --preset Release -B Build \
+            -DLADYBIRD_BASELINE_CPU_TARGET=ON \
+            "-DLADYBIRD_VERSION=${LADYBIRD_VERSION}"
+
+      - name: Build
+        shell: bash
+        run: cmake --build Build
+
+      - name: Install
+        shell: bash
+        run: cmake --install Build --prefix Install
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd Build
+          cpack -G ZIP -B packages \
+            -D CPACK_COMPONENTS_ALL="ladybird_Runtime" \
+            -D CPACK_COMPONENT_INCLUDE_TOPLEVEL_DIRECTORY=ON
+          ls -lh packages
+
+      - name: Upload
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ladybird-windows-x64
+          path: Build/packages/ladybird-*.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Smoke test (headless)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > smoke.html <<'EOF'
+          <!doctype html>
+          <p id=out>waiting</p>
+          <script>document.getElementById("out").textContent = "ladybird smoke ok";</script>
+          EOF
+          python - <<'PY'
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          root = Path.cwd()
+          page = root / "smoke.html"
+          profile = Path(tempfile.mkdtemp(prefix="ladybird-smoke-"))
+          executable = root / "Install" / "bin" / "ladybird.exe"
+          if not executable.exists():
+              sys.exit(f"missing executable: {executable}")
+
+          command = [str(executable), "--headless=text", f"--profile-path={profile}", page.as_uri()]
+          print("Running:", command, flush=True)
+          completed = subprocess.run(command, capture_output=True, text=True, timeout=180)
+          print("stdout:", completed.stdout, flush=True)
+          print("stderr:", completed.stderr, flush=True)
+          if completed.returncode != 0:
+              sys.exit(f"browser exited with {completed.returncode}")
+          if "ladybird smoke ok" not in completed.stdout:
+              sys.exit("headless smoke test did not render the page")
+          print("PASS: headless smoke test", flush=True)
+          PY
