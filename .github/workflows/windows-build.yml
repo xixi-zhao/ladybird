@@ -125,6 +125,15 @@ jobs:
           path: Build/caches/vcpkg-binary-cache
           key: vcpkg-binary-windows-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'Meta/CMake/vcpkg/**') }}-${{ github.run_number }}
 
+      - name: Point Rust at the MSVC linker
+        shell: bash
+        run: |
+          set -euo pipefail
+          linker="$(cygpath -m "${VCToolsInstallDir}bin/Hostx64/x64/link.exe")"
+          test -f "$(cygpath -u "${linker}")"
+          echo "Rust will link with: ${linker}"
+          echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=${linker}" >> "$GITHUB_ENV"
+
       - name: Build
         shell: bash
         run: cmake --build Build
